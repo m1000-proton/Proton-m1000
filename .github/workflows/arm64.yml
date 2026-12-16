@@ -1,0 +1,101 @@
+name: Proton 11 ARM64
+
+on:
+  push:
+    branches: [m1000-proton-11]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      SDK: registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the ARM64 runner
+        run: |
+          test "$(uname -m)" = aarch64
+          git merge-base --is-ancestor proton-11.0-3 HEAD
+          echo "NAME=M1000-Proton-11.0-3-$(git rev-parse --short=10 HEAD)-aarch64" >> "$GITHUB_ENV"
+          # Free space for the SDK and Wine objects on this disposable hosted runner.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - name: Check out pinned sources
+        run: |
+          # The upstream Wine path is relative to the Proton repository.
+          if [[ $(git config -f .gitmodules submodule.wine.url) == ../wine ]]; then
+            git config submodule.wine.url https://github.com/ValveSoftware/wine.git
+          fi
+          git -c url.https://github.com/GStreamer/gst-integration-testsuites.git.insteadOf=https://gitlab.freedesktop.org/gstreamer/gst-integration-testsuites.git \
+            submodule update --init --recursive --jobs 4 --depth 1
+          # The build embeds git describe in FEX. Include its release tag and
+          # the parent of the one-commit M1000 backport in shallow checkouts.
+          git -C FEX fetch --no-recurse-submodules --depth=2 origin "$(git -C FEX rev-parse HEAD)"
+          git -C FEX fetch --no-recurse-submodules --depth=1 https://github.com/FEX-Emu/FEX.git tag FEX-2610
+          test "$(git -C FEX rev-parse FEX-2610^{})" = "$(git rev-parse proton-11.0-3:FEX)"
+          git -C FEX describe --abbrev=7
+          git submodule status --recursive | tee revisions.txt
+          if grep -E '^[-+U]' revisions.txt; then exit 1; fi
+          git rev-parse HEAD > proton-commit.txt
+
+      - name: Build Steam Runtime 4 redist
+        run: |
+          docker pull "$SDK"
+          export CARGO_HOME="$RUNNER_TEMP/proton-cargo"
+          mkdir -p "$CARGO_HOME" build
+          git config --file "$CARGO_HOME/gitconfig" url.https://github.com/GStreamer/gstreamer-rs.insteadOf https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+          cd build
+          ../configure.sh --target-arch=arm64 --container-engine=docker \
+            --proton-sdk-image="$SDK" --build-name="$NAME"
+          df -h .
+          set -o pipefail
+          make J="$(nproc)" DOCKER_OPTS="-e GIT_CONFIG_GLOBAL=$CARGO_HOME/gitconfig -e CARGO_NET_GIT_FETCH_WITH_CLI=true" redist 2>&1 | tee build.log
+
+      - name: Verify and package the Steam compatibility tool
+        working-directory: build
+        run: |
+          mv redist "$NAME"
+          test -x "$NAME/proton"
+          test -x "$NAME/files/bin-arm64/wineserver"
+          readelf -h "$NAME/files/bin-arm64/wineserver" | grep -F AArch64
+          grep -F "$NAME" "$NAME/compatibilitytool.vdf"
+          grep -F '4185400' "$NAME/toolmanifest.vdf"
+          test -s "$NAME/files/lib/wine/aarch64-windows/libwow64fex.dll"
+          test -s "$NAME/files/lib/wine/aarch64-windows/libarm64ecfex.dll"
+          test -s "$NAME/files/lib/wine/dxvk/aarch64-windows/dxgi.dll"
+          test -s "$NAME/files/share/default_pfx_arm64/system.reg"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          sha512sum "$NAME.tar.gz" > "$NAME.sha512sum"
+          sha512sum -c "$NAME.sha512sum"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            build/*.tar.gz
+            build/*.sha512sum
+            revisions.txt
+            proton-commit.txt
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Save build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-diagnostics
+          path: |
+            build/build.log
+            revisions.txt
+            proton-commit.txt
+          if-no-files-found: ignore
