@@ -1,9 +1,9 @@
 [submodule "wine"]
 	path = wine
-	url = ../wine
+	url = https://github.com/m1000-proton/wine.git
 [submodule "dxvk"]
 	path = dxvk
-	url = https://github.com/doitsujin/dxvk.git
+	url = https://github.com/m1000-proton/dxvk.git
 [submodule "openvr"]
 	path = openvr
 	url = https://github.com/ValveSoftware/openvr
@@ -71,7 +71,7 @@
 	url = https://github.com/alphacep/vosk-api
 [submodule "FEX"]
 	path = FEX
-	url = https://github.com/FEX-Emu/FEX/
+	url = https://github.com/m1000-proton/FEX.git
 [submodule "libsoup"]
 	path = libsoup
 	url = https://github.com/GNOME/libsoup.git
